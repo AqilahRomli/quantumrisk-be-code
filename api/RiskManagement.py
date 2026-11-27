@@ -19,6 +19,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from helper.models import Item, getDataItem, Details, PMRiskData, SCRiskData, HistoryData, HistoryAddInfoData
 from getDataPM import query_pm_database
 from getDataSC import query_sc_database
+from getDataBCCM import query_bccm_database, BCCM_STAKEHOLDER
 from getDataIssue import query_issue_database
 from getDataLessonLearn import query_ll_database
 from services.getDataAdd import additional_Info
@@ -194,7 +195,43 @@ async def query_item(item: getDataItem, auth: HTTPAuthorizationCredentials = Sec
         if res:
             return {"success": True, "message": "Generate response successfully", "status":200, "data": res}
         return {"success": False, "message": "Fail to get response", "status":404, "data": {}}
-    
+
+    except HTTPException as e:
+        raise e  # Let FastAPI + global handler format it
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# get BCCM (Commercial Risk) Data for query. Returns every related risk, not a default of 5.
+@router.post("/getBCCMData/")
+async def query_bccm_item(item: getDataItem, auth: HTTPAuthorizationCredentials = Security(bearer), access: dict = Depends(require_permission("query-page"))):
+    try:
+        username = decode_access_token(auth.credentials)["sub"]
+
+        if item.question == "":
+            raise HTTPException(status_code=400, detail="Input value cannot be empty")
+
+        bccm_json = json.loads(await query_bccm_database(item.question))
+        keywords = bccm_json.get("keywords", "")
+
+        # Log every returned row to history (read back by services/Historypage.py)
+        history = [
+            HistoryData(
+                username=username,
+                ques_id=item.question_id,
+                question=item.question,
+                risk_id=str(row.get("risk_id")),
+                stakeholder=BCCM_STAKEHOLDER,
+                timestamp=item.timestamp,
+                keyword=keywords
+            )
+            for row in bccm_json.get("data", [])
+        ]
+        if history:
+            await push_history_data(history)
+
+        return {"success": True, "message": "Generate response successfully", "status": 200, "data": {"bccm_result": bccm_json}}
+
     except HTTPException as e:
         raise e  # Let FastAPI + global handler format it
     except Exception as e:

@@ -47,6 +47,13 @@ SEARCH_COLUMNS = {
         "impact", "impact_justification", "risk_rating", "key_mitigation",
         "residual_risk_rating", "control_owner",
     ],
+    "bccm_risk_table": [
+        "risk_id", "paper_type", "customer_name", "project_name", "vertical", "sfdc_id",
+        "project_description", "product_service_offering", "risk_category",
+        "risk_description", "risk_event", "root_cause", "risk_impact",
+        "likelihood_level", "likelihood_justification", "impact_level", "impact_justification",
+        "risk_rating", "key_mitigation_plan", "residual_risk_rating", "control_owner",
+    ],
     "lesson_learn": [
         "ll_id", "sfdc_opportunity_id", "customer_name", "project_name",
         "sfdc_segment", "lead_project_manager", "achiement_improvement",
@@ -59,6 +66,11 @@ SEARCH_COLUMNS = {
         "issue_help_needed", "issue_impacted_deliverables_milestone", "issue_resolution",
     ],
 }
+
+# Searches that always return every matching row (up to DB_SEARCH_MAX_ROWS):
+# a LIMIT / OFFSET written by the model is dropped, because LangChain's own
+# prompt asks the model for "at most 5 results" even when ours does not.
+RETURN_ALL_ROWS_TABLES = {"bccm_risk_table"}
 
 # Parts a SELECT is allowed to have (no INTO, JOIN, GROUP BY, WITH, FOR UPDATE, ...)
 ALLOWED_SELECT_PARTS = {"expressions", "from", "from_", "where", "order", "limit", "offset", "distinct"}
@@ -184,12 +196,12 @@ def build_safe_query(response_text: str, table: str) -> str:
     # 5. cap the number of rows ("all" in the question gives no LIMIT)
     limit = query.args.get("limit")
     rows = max_rows
-    if isinstance(limit, exp.Limit) and isinstance(limit.expression, exp.Literal) and limit.expression.is_int:
+    if table not in RETURN_ALL_ROWS_TABLES and isinstance(limit, exp.Limit) and isinstance(limit.expression, exp.Literal) and limit.expression.is_int:
         rows = min(int(limit.expression.this), max_rows)
     query.set("limit", exp.Limit(expression=exp.Literal.number(rows)))
 
     offset = query.args.get("offset")
-    if offset and not (isinstance(offset.expression, exp.Literal) and offset.expression.is_int):
+    if offset and (table in RETURN_ALL_ROWS_TABLES or not (isinstance(offset.expression, exp.Literal) and offset.expression.is_int)):
         query.set("offset", None)
 
     return query.sql(dialect="postgres", comments=False)

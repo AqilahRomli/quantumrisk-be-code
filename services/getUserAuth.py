@@ -33,6 +33,7 @@ from fastapi.responses import JSONResponse
 # ==============================
 from core.config import settings
 from core.db import get_db
+from core.auditLog import queue_shared_event
 from core.security import encrypt, decrypt
 from helper.tokenManagement import create_access_token
 from helper.loginAttempts import check_login_allowed, record_failed_login, clear_failed_logins
@@ -1647,4 +1648,9 @@ def post_event_log(conn, email: str, user_id: int, user_ip: str,
 
     except Exception as e:
         print(f"⚠️ Failed to log event: {str(e)}")
+        return
+
+    # Also copy it to the shared application_log database (SIEM), once the
+    # caller's transaction commits. Does nothing unless AUDIT_DB_NAME is set.
+    queue_shared_event(conn, email, user_id, user_ip, event_message, status, action_type)
 

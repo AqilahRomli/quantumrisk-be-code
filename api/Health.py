@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 # ==============================
 # Internal Modules
 # ==============================
-from core import db
+from core import db, auditLog
 from core.config import settings
 
 router = APIRouter()
@@ -77,15 +77,26 @@ async def health_check():
         "database_read": await check_pool("r"),
         "search_user": await run_in_threadpool(check_search_user),
     }
+    # The system works without the shared audit log database (events are still
+    # saved locally), so it is reported but does not turn the check into a 503
+    audit_log = await run_in_threadpool(auditLog.check_connection)
 
     healthy = "failed" not in checks.values()
+    checks["audit_log_database"] = audit_log
+
+    if not healthy:
+        message = "Backend is running but a check failed"
+    elif audit_log == "failed":
+        message = "Backend is running, but the shared audit log database cannot be reached"
+    else:
+        message = "Backend is running and connected to the database"
 
     return JSONResponse(
         status_code=200 if healthy else 503,
         content={
             "success": healthy,
             "status": 200 if healthy else 503,
-            "message": "Backend is running and connected to the database" if healthy else "Backend is running but a check failed",
+            "message": message,
             "data": {
                 "environment": os.getenv("APP_ENV") or "local",
                 "password_login": "enabled" if settings.PASSWORD_LOGIN_ENABLED else "disabled",

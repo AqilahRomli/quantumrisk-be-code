@@ -200,6 +200,7 @@ class DownloadRecord(BaseModel):
     file_type: Literal["xlsx", "pptx"]
     pm_data: List[dict] = Field(default_factory=list, max_length=MAX_ROWS_PER_SOURCE)
     sc_data: List[dict] = Field(default_factory=list, max_length=MAX_ROWS_PER_SOURCE)
+    bccm_data: List[dict] = Field(default_factory=list, max_length=MAX_ROWS_PER_SOURCE)
     ll_data: List[dict] = Field(default_factory=list, max_length=MAX_ROWS_PER_SOURCE)
     issue_data: List[dict] = Field(default_factory=list, max_length=MAX_ROWS_PER_SOURCE)
     add_info: List[dict] = Field(default_factory=list, max_length=MAX_ROWS_PER_SOURCE)

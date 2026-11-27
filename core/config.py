@@ -37,6 +37,17 @@ class Settings:
     LOGIN_MAX_FAILED_ATTEMPTS = int(os.getenv("LOGIN_MAX_FAILED_ATTEMPTS") or 5)
     LOGIN_LOCKOUT_MINUTES = int(os.getenv("LOGIN_LOCKOUT_MINUTES") or 15)
 
+    # Shared audit log database (application_log) read by the SIEM team.
+    # Audit events are copied there as well as to this system's own table.
+    # Off unless AUDIT_DB_NAME is set; host, port and user fall back to the main DB.
+    AUDIT_DB_NAME = os.getenv("AUDIT_DB_NAME")
+    AUDIT_DB_HOST = os.getenv("AUDIT_DB_HOST") or DB_HOST
+    AUDIT_DB_PORT = os.getenv("AUDIT_DB_PORT") or DB_PORT_RW
+    AUDIT_DB_USER = os.getenv("AUDIT_DB_USER") or DB_USER
+    AUDIT_DB_PASSWORD = os.getenv("AUDIT_DB_PASSWORD") if os.getenv("AUDIT_DB_USER") else DB_PASSWORD
+    # Value of the `application` column for this system's rows
+    AUDIT_APPLICATION = os.getenv("AUDIT_APPLICATION") or "QUANTUMRISK"
+
     SECRET_KEY = os.getenv("SECRET_KEY")
     FERNET_KEY = os.getenv("FERNET_KEY")
 

@@ -126,6 +126,7 @@ async def Get_History_Detail(question_id: str, auth: HTTPAuthorizationCredential
                 "success": True,
                 "pm_data": result["pm_data"],
                 "sc_data": result["sc_data"],
+                "bccm_data": result["bccm_data"],
                 "add_info": result["add_info"],
                 "ll_data": result["ll_data"],
                 "issue_data": result["issue_data"]
@@ -152,7 +153,7 @@ async def SaveDownloadHistory(request: DownloadRecord, auth: HTTPAuthorizationCr
     try:
         username = decode_access_token(auth.credentials)["sub"]
 
-        risk_data = request.model_dump(include={"pm_data", "sc_data", "ll_data", "issue_data", "add_info"})
+        risk_data = request.model_dump(include={"pm_data", "sc_data", "bccm_data", "ll_data", "issue_data", "add_info"})
         download_id = save_download_history(username, request.file_name.strip(), request.file_type, risk_data)
 
         return {

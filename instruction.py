@@ -397,6 +397,120 @@ def sc_instruction(question, db):
     }
 
 # ################################################################################### #
+# Parameter: question, db    result: raw_sql, keywords                                #
+# Function: SQL for bccm_risk_table (Commercial Risk). Every related risk is          #
+#           returned: no LIMIT (helper/searchQuery.py also drops one if written)      #
+# ################################################################################### #
+def bccm_instruction(question, db):
+    PROMPT = f"""
+    You are given a table bccm_risk_table with columns:
+    Columns = [
+    "risk_id", "paper_type", "customer_name", "project_name", "gm_name", "agm_name",
+    "manager_name", "assistant_manager_name", "vertical", "sfdc_id",
+    "project_description", "product_service_offering", "risk_category",
+    "risk_description", "risk_event", "root_cause", "risk_impact",
+    "likelihood_level", "likelihood_justification", "impact_level", "impact_justification",
+    "risk_rating", "key_mitigation_plan", "residual_risk_rating", "control_owner",
+    ]
+
+    Your goal: Generate an SQL query that retrieves ALL rows related to the user's question,
+    searching for keywords only in contextually relevant columns.
+
+    Column Purposes
+    - "paper_type": Paper the risk was assessed for. Only two values: 'MC_BOD' (MC / BOD paper) and 'BOC' (BOC paper).
+    - "customer_name": Customer associated with the project.
+    - "project_name": Name of the project.
+    - "gm_name" / "agm_name" / "manager_name" / "assistant_manager_name": People in charge of the project.
+    - "vertical": Type or classification of the project (e.g. Enterprise, Government, BFSI, Healthcare).
+    - "sfdc_id": id for the opportunity.
+    - "project_description": Describes the project in detail.
+    - "product_service_offering": List of products or services proposed for delivery.
+    - "risk_category": Category of the risk (e.g. S1-STRATEGIC, F1-FINANCIAL, T1-TECHNICAL, PE1-PROJECT EXECUTION, O1-OPERATIONAL).
+    - "risk_description": Describes the specific risk.
+    - "risk_event": Explains the risk event.
+    - "root_cause": Explains the root cause.
+    - "risk_impact": Explains the consequence of the risk.
+    - "key_mitigation_plan": Describes how the risk will be mitigated.
+    - "control_owner": Responsible party.
+    - "risk_rating" / "residual_risk_rating" / "likelihood_level" / "impact_level": Severity or probability ratings.
+    - "likelihood_justification" / "impact_justification": Justifications for the rating level.
+
+    Steps:
+    1. Correct any spelling issues in the question.
+    2. Identify a focus column if the question includes context like:
+    - "MC", "BOD", "MC BOD" paper → "paper_type" = 'MC_BOD'
+    - "BOC" paper → "paper_type" = 'BOC'
+    - "mitigation plan" → key_mitigation_plan
+    - "vertical" → vertical
+    - "risk category" → risk_category
+    - "customer" → customer_name
+    - SFDC id or opportunity id → sfdc_id
+    - If a focus keyword is found, extract it (e.g., "FINANCIAL" → risk_category).
+    3. Extract general keywords from the remaining question (remove stopwords, and do not use words
+       like "risk", "risks", "project", "commercial", "list", "all" as keywords).
+    4. Identify intent-based columns:
+    - Only include a column for keyword matching if it is contextually relevant to the question.
+    - Do not include "key_mitigation_plan" unless the question explicitly mentions mitigation,
+      mitigation plan, mitigation strategy, risk response or action plan.
+    - If the keyword is a technology or service (e.g., "MetroE", "IPVPN", "cloud"), search in:
+        "project_name", "project_description", "product_service_offering"
+    - If the context is about ownership or responsibility, prefer "control_owner".
+
+    5. SQL Logic:
+    - For paper_type use an exact match: "paper_type" = 'MC_BOD' or "paper_type" = 'BOC'.
+    - For other focus keywords use: "focus_column" ILIKE '%focus_keyword%'
+    - For general questions, match across context-rich fields:
+      "customer_name", "project_name", "vertical", "project_description", "product_service_offering",
+      "risk_description", "risk_event", "root_cause", "risk_impact"
+    - Use ILIKE for all text comparisons, and OR between the columns of one keyword.
+    - Return every matching row. NEVER add LIMIT or OFFSET, even if the question gives a number.
+    - Select only from bccm_risk_table, no JOIN and no sub-query.
+
+    Return only the final SQL query.
+
+    Example 1:
+    Question: What are the risks for project involve SDWAN for vertical government?
+    → Focus Column: vertical
+    → Focus Keyword: government
+    → General Keywords: SDWAN
+    → SQL:
+    SELECT [columns] FROM bccm_risk_table
+    WHERE "vertical" ILIKE '%government%' AND (
+    "project_name" ILIKE '%SDWAN%' OR "project_description" ILIKE '%SDWAN%' OR "product_service_offering" ILIKE '%SDWAN%'
+    );
+
+    Example 2:
+    Question: List financial risks in BOC paper
+    → Focus Column: paper_type, risk_category
+    → Focus Keyword: BOC, FINANCIAL
+    → SQL:
+    SELECT [columns] FROM bccm_risk_table
+    WHERE "paper_type" = 'BOC' AND "risk_category" ILIKE '%FINANCIAL%';
+
+    Example 3:
+    Question: Please list risks for SFDC ID 250319-409000
+    → Focus Column: sfdc_id
+    → Focus Keyword: 250319-409000
+    → SQL:
+    SELECT [columns] FROM bccm_risk_table
+    WHERE "sfdc_id" ILIKE '%250319-409000%';
+
+    The question: {question}
+    """
+
+    chain = create_sql_query_chain(llm, db)
+    response_sql = chain.invoke({"question": PROMPT})
+
+    # Extract keywords from the ILIKE patterns
+    matches = re.findall(r"%([^%]+)%", response_sql)
+    keywords = ', '.join(set(matches))
+
+    return {
+        "raw_sql": response_sql,
+        "keywords": keywords
+    }
+
+# ################################################################################### #
 # Parameter: question        result: formatted_add_info                               #
 # Function: get additional info base on question                                      #
 # ################################################################################### #

@@ -165,7 +165,7 @@ def get_history_data(question_id:str, username: str):
             history_entries = cursor.fetchall()
 
             # Step 3: Group risk_ids by stakeholder
-            stakeholder_risks = {"PM": [], "SC": [], "lesson_learn": [], "Issue": []}
+            stakeholder_risks = {"PM": [], "SC": [], "BCCM": [], "lesson_learn": [], "Issue": []}
             for entry in history_entries:
                 stakeholder = entry["stakeholder"]
                 risk_id = entry["risk_id"]
@@ -202,6 +202,24 @@ def get_history_data(question_id:str, username: str):
                 """, (format_ids,))
                 sc_data = cursor.fetchall()
 
+            # Step 5b: Query Commercial Risk (BCCM) data, with the SC field names
+            # (the same names the Ask Me page shows, see getDataBCCM.py)
+            bccm_data = []
+            bccm_ids = [int(i) for i in stakeholder_risks["BCCM"] if str(i).isdigit()]
+            if bccm_ids:
+                cursor.execute("""
+                    SELECT 'BCCM' AS stakeholder, risk_id, paper_type, customer_name AS customer,
+                        project_name, vertical, sfdc_id, project_description, product_service_offering,
+                        risk_category, risk_description AS risk_desc, risk_event, root_cause, risk_impact,
+                        likelihood_level AS likelihood, likelihood_justification,
+                        impact_level AS impact, impact_justification, risk_rating,
+                        key_mitigation_plan AS key_mitigation, residual_risk_rating, control_owner
+                    FROM bccm_risk_table
+                    WHERE risk_id = ANY(%s)
+                    ORDER BY risk_id
+                """, (bccm_ids,))
+                bccm_data = cursor.fetchall()
+
             # Step 6: Query Lesson Learnt data
             ll_data = []
             if stakeholder_risks["lesson_learn"]:
@@ -235,6 +253,7 @@ def get_history_data(question_id:str, username: str):
             return {
                 "pm_data": pm_data,
                 "sc_data": sc_data,
+                "bccm_data": bccm_data,
                 "add_info": add_info,
                 "ll_data": ll_data,
                 "issue_data": issue_data
@@ -247,7 +266,7 @@ def get_history_data(question_id:str, username: str):
 # ==============================
 # Download history (Downloaded page)
 # ==============================
-DOWNLOAD_SOURCES = ("pm_data", "sc_data", "ll_data", "issue_data", "add_info")
+DOWNLOAD_SOURCES = ("pm_data", "sc_data", "bccm_data", "ll_data", "issue_data", "add_info")
 
 
 def save_download_history(username: str, file_name: str, file_type: str, risk_data: dict) -> str:

@@ -7,14 +7,18 @@ from core.config import settings
 # ==============================
 from psycopg2 import pool
 from contextlib import contextmanager
+from core.auditLog import AuditConnection
 
+# AuditConnection copies audit events to the shared audit log database
+# when a transaction commits (see core/auditLog.py)
 rw_pool = pool.SimpleConnectionPool(
     1, 20,
     host=settings.DB_HOST,
     port=settings.DB_PORT_RW,
     user=settings.DB_USER,
     password=settings.DB_PASSWORD,
-    database=settings.DB_NAME
+    database=settings.DB_NAME,
+    connection_factory=AuditConnection
 )
 
 r_pool = pool.SimpleConnectionPool(
@@ -34,6 +38,8 @@ def get_connection(mode="rw"):
         conn = pool_ref.getconn()
 
         if is_connection_alive(conn):
+            if isinstance(conn, AuditConnection):
+                conn.pending_audit_events = []  # nothing left over from the previous user
             return conn
 
         # ❌ kill bad connection (discard through the pool so its slot is freed)
