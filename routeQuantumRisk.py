@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from core.db import init_async_db
 from helper.permissions import warn_roles_without_permissions
 
-from api import UserAuth, RiskManagement, ProposalDash, ReportingDash, HistoryManagement, Health
+from api import UserAuth, RiskManagement, ProposalDash, ReportingDash, HistoryManagement, Health, SSOAuthentication
 
 # Bearer token authentication
 bearer = HTTPBearer()
@@ -27,6 +27,7 @@ app.add_middleware(
     "http://localhost",
     "http://localhost:8080", 
     "http://localhost:4200",
+    "http://localhost:4300",
 ],
     allow_credentials=True,
     allow_methods=["*"],  # You can restrict HTTP methods as needed (e.g., ["GET", "POST"])
@@ -59,4 +60,10 @@ app.include_router(RiskManagement.router)
 app.include_router(ProposalDash.router)
 app.include_router(ReportingDash.router)
 app.include_router(HistoryManagement.router)
+
+# OV to QR SSO Authentication API
+app.include_router(
+    SSOAuthentication.router,
+    prefix="/auth"
+)
 app.include_router(Health.router)

@@ -2,6 +2,8 @@
 # Standard Library
 # ==============================
 from datetime import datetime
+import random
+import string
 from dateutil.relativedelta import relativedelta
 
 # ==============================
@@ -130,9 +132,11 @@ async def get_Risk_LL_Issues():
                 -- Risks
                 (SELECT COUNT(DISTINCT risk_id) FROM sc_risk_table) AS sc_risk,
                 (SELECT COUNT(DISTINCT risk_id) FROM pm_risk_table) AS pm_risk,
+                (SELECT COUNT(DISTINCT risk_id) FROM bccm_risk_table) AS bccm_risk,
                 (
                     (SELECT COUNT(DISTINCT risk_id) FROM sc_risk_table) +
-                    (SELECT COUNT(DISTINCT risk_id) FROM pm_risk_table)
+                    (SELECT COUNT(DISTINCT risk_id) FROM pm_risk_table) + 
+                    (SELECT COUNT(DISTINCT risk_id) FROM bccm_risk_table)
                 ) AS total_risk,
 
                 -- Lesson Learned
@@ -146,6 +150,7 @@ async def get_Risk_LL_Issues():
                 "total_risk": row["total_risk"],
                 "total_pm_risk": row["pm_risk"],
                 "total_sc_risk": row["sc_risk"],
+                "total_bccm_risk": row["bccm_risk"],
                 "total_pm_issues": row["total_issues"],
                 "total_pm_ll": row["total_ll"],
             }
@@ -572,6 +577,7 @@ async def list_risk():
                     srt.residual_risk_rating,
                     srt.control_owner
                 FROM sc_risk_table srt
+                ORDER BY srt."timestamp" ASC
                 """
             )
 
@@ -596,6 +602,36 @@ async def list_risk():
                     prt.risk_mitigation_plan ,
                     prt.risk_mitigation_control_owner_group 
                 FROM pm_risk_table prt 
+                ORDER BY prt."timestamp" ASC
+                """
+            )
+
+            bccm_risk = await conn.fetch(
+                """
+                SELECT
+                    risk_id,
+                    customer_name,
+                    project_name,
+                    vertical,
+                    sfdc_id,
+                    project_description,
+                    product_service_offering,
+                    risk_category,
+                    risk_description,
+                    risk_event,
+                    root_cause,
+                    risk_impact,
+                    likelihood_level,
+                    likelihood_justification,
+                    impact_level,
+                    impact_justification,
+                    risk_rating,
+                    key_mitigation_plan,
+                    residual_risk_rating,
+                    control_owner,
+                    paper_type
+                FROM bccm_risk_table
+                ORDER BY created_at ASC
                 """
             )
 
@@ -604,12 +640,536 @@ async def list_risk():
                 "total_scrisk": len(sc_risk),   # ✅ number of rows
                 "data_scrisk": sc_risk,
                 "total_pmrisk": len(pm_risk),   # ✅ number of rows
-                "data_pmrisk": pm_risk
+                "data_pmrisk": pm_risk,
+                "total_bccmrisk": len(bccm_risk),
+                "data_bccmrisk": bccm_risk
             }
 
     except Exception as e:
         return {"success": False, "message": str(e)}
 
+# Generate Unique PM Risk ID
+async def generate_pm_risk_id(conn, reserved_ids=None):
+    date_str = datetime.now().strftime("%y%m%d")
+    reserved_ids = reserved_ids if reserved_ids is not None else set()
+
+    while True:
+        random_code = ''.join(
+            random.choices(string.ascii_uppercase + string.digits, k=4)
+        )
+
+        risk_id = f"QR-PM{random_code}-{date_str}"
+
+        existing_id = await conn.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM public.pm_risk_table
+                WHERE risk_id = $1
+            )
+            """,
+            risk_id
+        )
+
+        if not existing_id and risk_id not in reserved_ids:
+            return risk_id
+
+# Register Individual PM Risk
+async def register_individual_pm_risk(data):
+    try:
+        async with get_async_db("rw") as conn:
+            async with conn.transaction():
+
+                # Generate unique PM Risk ID
+                risk_id = await generate_pm_risk_id(conn)
+
+                await conn.execute(
+                    """
+                    INSERT INTO public.pm_risk_table (
+                        risk_id,
+                        customer_name,
+                        project_name,
+                        opportunity_id,
+                        project_vertical,
+                        project_type,
+                        risk_category,
+                        specific_risk,
+                        risk_event,
+                        risk_root_cause,
+                        risk_impact,
+                        likelihood_level,
+                        likelihood_justification,
+                        impact_level,
+                        impact_justification,
+                        risk_rating,
+                        risk_mitigation_plan,
+                        risk_mitigation_control_owner_group
+                    )
+                    VALUES (
+                        $1, $2, $3, $4, $5,
+                        $6, $7, $8, $9, $10,
+                        $11, $12, $13, $14, $15,
+                        $16, $17, $18
+                    )
+                    """,
+                    risk_id,
+                    data.customer_name,
+                    data.project_name,
+                    data.opportunity_id,
+                    data.project_vertical,
+                    data.project_type,
+                    data.risk_category,
+                    data.specific_risk,
+                    data.risk_event,
+                    data.risk_root_cause,
+                    data.risk_impact,
+                    data.likelihood_level,
+                    data.likelihood_justification,
+                    data.impact_level,
+                    data.impact_justification,
+                    data.risk_rating,
+                    data.risk_mitigation_plan,
+                    data.risk_mitigation_control_owner_group
+                )
+
+        return {
+            "success": True,
+            "risk_id": risk_id,
+            "message": "PM risk registered successfully."
+        }
+
+    except Exception as e:
+        return {
+            "success": False,
+            "message": str(e)
+        }
+
+# Register Multiple PM Risks
+async def register_bulk_pm_risks(risks):
+
+    query = """
+        INSERT INTO public.pm_risk_table (
+            risk_id,
+            customer_name,
+            project_name,
+            opportunity_id,
+            project_vertical,
+            project_type,
+            risk_category,
+            specific_risk,
+            risk_event,
+            risk_root_cause,
+            risk_impact,
+            likelihood_level,
+            likelihood_justification,
+            impact_level,
+            impact_justification,
+            risk_rating,
+            risk_mitigation_plan,
+            risk_mitigation_control_owner_group
+        )
+        VALUES (
+            $1, $2, $3, $4, $5,
+            $6, $7, $8, $9, $10,
+            $11, $12, $13, $14, $15,
+            $16, $17, $18
+        )
+    """
+
+    try:
+        async with get_async_db("rw") as conn:
+            async with conn.transaction():
+
+                records = []
+                reserved_ids = set()
+
+                for risk in risks:
+
+                    # Generate unique ID for each PM risk
+                    risk_id = await generate_pm_risk_id(
+                        conn, reserved_ids
+                    )
+
+                    reserved_ids.add(risk_id)
+
+                    records.append((
+                        risk_id,
+                        risk.customer_name,
+                        risk.project_name,
+                        risk.opportunity_id,
+                        risk.project_vertical,
+                        risk.project_type,
+                        risk.risk_category,
+                        risk.specific_risk,
+                        risk.risk_event,
+                        risk.risk_root_cause,
+                        risk.risk_impact,
+                        risk.likelihood_level,
+                        risk.likelihood_justification,
+                        risk.impact_level,
+                        risk.impact_justification,
+                        risk.risk_rating,
+                        risk.risk_mitigation_plan,
+                        risk.risk_mitigation_control_owner_group
+                    ))
+
+                await conn.executemany(query, records)
+
+        return {
+            "success": True,
+            "inserted": len(risks),
+            "message": f"{len(risks)} PM risks registered successfully."
+        }
+
+    except Exception as e:
+        return {
+            "success": False,
+            "message": str(e)
+        }
+
+# Generate Unique SC Risk ID
+async def generate_sc_risk_id(conn, reserved_ids=None):
+    date_str = datetime.now().strftime("%y%m%d")
+    reserved_ids = reserved_ids if reserved_ids is not None else set()
+
+    while True:
+        random_code = ''.join(
+            random.choices(string.ascii_uppercase + string.digits, k=4)
+        )
+
+        risk_id = f"QR-SC{random_code}-{date_str}"
+
+        existing_id = await conn.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM public.sc_risk_table
+                WHERE risk_id = $1
+            )
+            """,
+            risk_id
+        )
+
+        if not existing_id and risk_id not in reserved_ids:
+            return risk_id
+
+# Register Individual SC Risk
+async def register_individual_sc_risk(data):
+    try:
+        async with get_async_db("rw") as conn:
+            async with conn.transaction():
+
+                risk_id = await generate_sc_risk_id(conn)
+
+                await conn.execute(
+                    """
+                    INSERT INTO public.sc_risk_table (
+                        risk_id,
+                        customer,
+                        project_name,
+                        sfdc_id,
+                        risk_category,
+                        risk_event,
+                        root_cause,
+                        risk_impact,
+                        likelihood,
+                        likelihood_justification,
+                        impact,
+                        impact_justification,
+                        risk_rating,
+                        key_mitigation,
+                        residual_risk_rating,
+                        control_owner
+                    )
+                    VALUES (
+                        $1, $2, $3, $4, $5,
+                        $6, $7, $8, $9, $10,
+                        $11, $12, $13, $14, $15, $16
+                    )
+                    """,
+                    risk_id,
+                    data.customer,
+                    data.project_name,
+                    data.sfdc_id,
+                    data.risk_category,
+                    data.risk_event,
+                    data.root_cause,
+                    data.risk_impact,
+                    data.likelihood,
+                    data.likelihood_justification,
+                    data.impact,
+                    data.impact_justification,
+                    data.risk_rating,
+                    data.key_mitigation,
+                    data.residual_risk_rating,
+                    data.control_owner
+                )
+
+        return {
+            "success": True,
+            "risk_id": risk_id,
+            "message": "SC risk registered successfully."
+        }
+
+    except Exception as e:
+        return {
+            "success": False,
+            "message": str(e)
+        }
+
+# Register Multiple SC Risks
+async def register_bulk_sc_risks(risks):
+    query = """
+        INSERT INTO public.sc_risk_table (
+            risk_id,
+            customer,
+            project_name,
+            sfdc_id,
+            risk_category,
+            risk_event,
+            root_cause,
+            risk_impact,
+            likelihood,
+            likelihood_justification,
+            impact,
+            impact_justification,
+            risk_rating,
+            key_mitigation,
+            residual_risk_rating,
+            control_owner
+        )
+        VALUES (
+            $1, $2, $3, $4, $5,
+            $6, $7, $8, $9, $10,
+            $11, $12, $13, $14, $15, $16
+        )
+    """
+
+    try:
+        async with get_async_db("rw") as conn:
+            async with conn.transaction():
+
+                records = []
+                reserved_ids = set()
+
+                for risk in risks:
+                    risk_id = await generate_sc_risk_id(
+                        conn, reserved_ids
+                    )
+                    reserved_ids.add(risk_id)
+
+                    records.append((
+                        risk_id,
+                        risk.customer,
+                        risk.project_name,
+                        risk.sfdc_id,
+                        risk.risk_category,
+                        risk.risk_event,
+                        risk.root_cause,
+                        risk.risk_impact,
+                        risk.likelihood,
+                        risk.likelihood_justification,
+                        risk.impact,
+                        risk.impact_justification,
+                        risk.risk_rating,
+                        risk.key_mitigation,
+                        risk.residual_risk_rating,
+                        risk.control_owner
+                    ))
+
+                await conn.executemany(query, records)
+
+        return {
+            "success": True,
+            "inserted": len(risks),
+            "message": f"{len(risks)} SC risks registered successfully."
+        }
+
+    except Exception as e:
+        return {
+            "success": False,
+            "message": str(e)
+        }
+
+# Register Individual BCCM Risk
+async def register_individual_bccm_risk(data):
+    try:
+        async with get_async_db("rw") as conn:
+            async with conn.transaction():
+
+                risk_id = await generate_bccm_risk_id(conn)
+
+                await conn.execute(
+                    """
+                    INSERT INTO public.bccm_risk_table (
+                        risk_id,
+                        customer_name,
+                        project_name,
+                        vertical,
+                        sfdc_id,
+                        project_description,
+                        product_service_offering,
+                        paper_type,
+                        risk_category,
+                        risk_event,
+                        root_cause,
+                        risk_impact,
+                        likelihood_level,
+                        likelihood_justification,
+                        impact_level,
+                        impact_justification,
+                        risk_rating,
+                        key_mitigation_plan,
+                        residual_risk_rating,
+                        control_owner
+                    )
+                    VALUES (
+                        $1, $2, $3, $4, $5,
+                        $6, $7, $8, $9, $10,
+                        $11, $12, $13, $14, $15,
+                        $16, $17, $18, $19, $20
+                    )
+                    """,
+                    risk_id,
+                    data.customer_name,
+                    data.project_name,
+                    data.project_vertical,
+                    data.sfdc_id,
+                    data.project_description,
+                    data.product_service_offering,
+                    data.paper_type,
+                    data.risk_category,
+                    data.risk_event,
+                    data.root_cause,
+                    data.risk_impact,
+                    data.likelihood_level,
+                    data.likelihood_justification,
+                    data.impact_level,
+                    data.impact_justification,
+                    data.risk_rating,
+                    data.key_mitigation_plan,
+                    data.residual_risk_rating,
+                    data.control_owner
+                )
+
+        return {
+            "success": True,
+            "risk_id": risk_id,
+            "message": "BCCM risk registered successfully."
+        }
+
+    except Exception as e:
+        return {
+            "success": False,
+            "message": str(e)
+        }
+
+# Generate Unique BCCM Risk ID
+async def generate_bccm_risk_id(conn):
+    date_str = datetime.now().strftime("%y%m%d")
+
+    while True:
+        random_code = ''.join(
+            random.choices(string.ascii_uppercase + string.digits, k=4)
+        )
+
+        risk_id = f"QR-BCCM{random_code}-{date_str}"
+
+        existing_id = await conn.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM public.bccm_risk_table
+                WHERE risk_id = $1
+            )
+            """,
+            risk_id
+        )
+
+        if not existing_id:
+            return risk_id
+
+
+# Register Multiple BCCM Risks
+
+# Register Multiple BCCM Risks
+async def register_bulk_bccm_risks(risks):
+    query = """
+        INSERT INTO public.bccm_risk_table (
+            risk_id,
+            customer_name,
+            project_name,
+            vertical,
+            sfdc_id,
+            project_description,
+            product_service_offering,
+            paper_type,
+            risk_category,
+            risk_event,
+            root_cause,
+            risk_impact,
+            likelihood_level,
+            likelihood_justification,
+            impact_level,
+            impact_justification,
+            risk_rating,
+            key_mitigation_plan,
+            residual_risk_rating,
+            control_owner
+        )
+        VALUES (
+            $1, $2, $3, $4, $5,
+            $6, $7, $8, $9, $10,
+            $11, $12, $13, $14, $15,
+            $16, $17, $18, $19, $20
+        )
+    """
+
+    try:
+        async with get_async_db("rw") as conn:
+            async with conn.transaction():
+
+                records = []
+
+                for risk in risks:
+                    risk_id = await generate_bccm_risk_id(conn)
+
+                    records.append((
+                        risk_id,
+                        risk.customer_name,
+                        risk.project_name,
+                        risk.project_vertical,
+                        risk.sfdc_id,
+                        risk.project_description,
+                        risk.product_service_offering,
+                        risk.paper_type,
+                        risk.risk_category,
+                        risk.risk_event,
+                        risk.risk_root_cause if hasattr(risk, "risk_root_cause") else risk.root_cause,
+                        risk.risk_impact,
+                        risk.likelihood_level,
+                        risk.likelihood_justification,
+                        risk.impact_level,
+                        risk.impact_justification,
+                        risk.risk_rating,
+                        risk.key_mitigation_plan,
+                        risk.residual_risk_rating,
+                        risk.control_owner
+                    ))
+
+                await conn.executemany(query, records)
+
+        return {
+            "success": True,
+            "inserted": len(risks),
+            "message": f"{len(risks)} BCCM risks registered successfully."
+        }
+
+    except Exception as e:
+        return {
+            "success": False,
+            "message": str(e)
+        }
 
 #get User Login Track
 async def get_user_login_track():
