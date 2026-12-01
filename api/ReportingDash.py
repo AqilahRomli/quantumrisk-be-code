@@ -12,6 +12,23 @@ from services.managementReport import count_registered_user, get_Risk_LL_Issues,
 from helper.tokenManagement import decode_access_token
 from helper.permissions import require_permission
 
+from helper.models import (
+    PMIndividualRegisterRequest,
+    PMBulkRegisterRequest,
+    SCIndividualRegisterRequest,
+    SCBulkRegisterRequest,
+    BCCMIndividualRegisterRequest,
+    BCCMBulkRegisterRequest
+)
+
+from services.managementReport import (
+    register_individual_pm_risk,
+    register_bulk_pm_risks,
+    register_individual_sc_risk,
+    register_bulk_sc_risks,
+    register_individual_bccm_risk,
+    register_bulk_bccm_risks
+)
 
 # Bearer token authentication
 bearer = HTTPBearer()
@@ -292,6 +309,152 @@ async def get_all_risk_list(
 
     except HTTPException as e:
         raise e  # Let FastAPI + global handler format it
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+# Register Individual PM Risk
+@router.post("/register-individual-pm-risk/")
+async def register_pm_risk(
+    data: PMIndividualRegisterRequest,
+    auth: HTTPAuthorizationCredentials = Security(bearer),
+    access: dict = Depends(require_permission("pmsc-risk.add"))
+):
+    try:
+        token = auth.credentials
+        decoded_data = decode_access_token(token)
+
+        result = await register_individual_pm_risk(data)
+
+        if not result.get("success"):
+            raise HTTPException(
+                status_code=500,
+                detail=result.get("message", "Failed to register PM risk.")
+            )
+
+        return result
+
+    except HTTPException as e:
+        raise e
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e)) 
+     
+# Register Bulk PM Risks
+@router.post("/register-bulk-pm-risks/")
+async def register_bulk_pm_risks_endpoint(
+    data: PMBulkRegisterRequest,
+    auth: HTTPAuthorizationCredentials = Security(bearer),
+    access: dict = Depends(require_permission("pmsc-risk.add"))
+):
+    result = await register_bulk_pm_risks(data.risks)
+
+    if not result["success"]:
+        raise HTTPException(status_code=400, detail=result["message"])
+
+    return result
+
+# Register Individual SC Risk
+@router.post("/register-individual-sc-risk/")
+async def register_sc_risk(
+    data: SCIndividualRegisterRequest,
+    auth: HTTPAuthorizationCredentials = Security(bearer),
+    access: dict = Depends(require_permission("pmsc-risk.add"))
+):
+    try:
+        token = auth.credentials
+        decoded_data = decode_access_token(token)
+
+        result = await register_individual_sc_risk(data)
+
+        if not result.get("success"):
+            raise HTTPException(
+                status_code=500,
+                detail=result.get("message", "Failed to register SC risk.")
+            )
+
+        return result
+
+    except HTTPException as e:
+        raise e
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))  
+
+
+# Register Bulk SC Risks
+@router.post("/register-bulk-sc-risks/")
+async def register_bulk_sc_risks_endpoint(
+    data: SCBulkRegisterRequest,
+    auth: HTTPAuthorizationCredentials = Security(bearer),
+    access: dict = Depends(require_permission("pmsc-risk.add"))
+):
+    try:
+        token = auth.credentials
+        decoded_data = decode_access_token(token)
+
+        result = await register_bulk_sc_risks(data.risks)
+
+        if not result.get("success"):
+            raise HTTPException(
+                status_code=500,
+                detail=result.get("message", "Failed to register SC risks.")
+            )
+
+        return result
+
+    except HTTPException as e:
+        raise e
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# Register Individual BCCM Risk
+@router.post("/register-individual-bccm-risk/")
+async def register_bccm_risk(
+    data: BCCMIndividualRegisterRequest,
+    auth: HTTPAuthorizationCredentials = Security(bearer),
+    access: dict = Depends(require_permission("bccm-risk.add"))
+):
+    try:
+        token = auth.credentials
+        decoded_data = decode_access_token(token)
+
+        result = await register_individual_bccm_risk(data)
+
+        if not result.get("success"):
+            raise HTTPException(
+                status_code=500,
+                detail=result.get("message", "Failed to register BCCM risk.")
+            )
+
+        return result
+
+    except HTTPException as e:
+        raise e
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+# Register Bulk BCCM Risks
+@router.post("/register-bulk-bccm-risks/")
+async def register_bulk_bccm_risks_endpoint(
+    data: BCCMBulkRegisterRequest,
+    auth: HTTPAuthorizationCredentials = Security(bearer),
+    access: dict = Depends(require_permission("bccm-risk.add"))
+):
+    try:
+        token = auth.credentials
+        decoded_data = decode_access_token(token)
+
+        result = await register_bulk_bccm_risks(data.risks)
+
+        if not result.get("success"):
+            raise HTTPException(
+                status_code=500,
+                detail=result.get("message", "Failed to register BCCM risks.")
+            )
+
+        return result
+
+    except HTTPException as e:
+        raise e
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     

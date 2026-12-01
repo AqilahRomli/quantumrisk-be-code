@@ -2,7 +2,6 @@ from pydantic import BaseModel, Field
 from typing import List, Literal, Optional
 from datetime import datetime
 
-
 class Item(BaseModel):
     question: str
     username: str
@@ -206,3 +205,75 @@ class DownloadRecord(BaseModel):
 
 class BulkDeleteDownloadRequest(BaseModel):
     download_ids: List[str] = Field(..., min_length=1)
+
+class PMIndividualRegisterRequest(BaseModel):
+    customer_name: str
+    project_name: str
+    opportunity_id: Optional[str] = None
+    project_vertical: Optional[str] = None
+    project_type: Optional[str] = None
+    risk_category: str
+    specific_risk: Optional[str] = None
+    risk_event: str
+    risk_root_cause: str
+    risk_impact: str
+    likelihood_level: str
+    likelihood_justification: str
+    impact_level: str
+    impact_justification: str
+    risk_rating: str
+    risk_mitigation_plan: str
+    risk_mitigation_control_owner_group: Optional[str] = None
+
+class PMBulkRegisterRequest(BaseModel):
+    risks: List[PMIndividualRegisterRequest] = Field(
+        ..., min_length=1, max_length=500
+    )
+
+class SCIndividualRegisterRequest(BaseModel):
+    customer: Optional[str] = None
+    project_name: Optional[str] = None
+    sfdc_id: Optional[str] = None
+    risk_category: Optional[str] = None
+    risk_event: Optional[str] = None
+    root_cause: Optional[str] = None
+    risk_impact: Optional[str] = None
+    likelihood: Optional[str] = None
+    likelihood_justification: Optional[str] = None
+    impact: Optional[str] = None
+    impact_justification: Optional[str] = None
+    risk_rating: Optional[str] = None
+    key_mitigation: Optional[str] = None
+    residual_risk_rating: Optional[str] = None
+    control_owner: Optional[str] = None
+
+class SCBulkRegisterRequest(BaseModel):
+    risks: List[SCIndividualRegisterRequest] = Field(
+        ..., min_length=1, max_length=500
+    )
+
+class BCCMIndividualRegisterRequest(BaseModel):
+    customer_name: Optional[str] = None
+    project_name: Optional[str] = None
+    project_vertical: Optional[str] = None
+    sfdc_id: Optional[str] = None
+    paper_type: Optional[str] = None
+    project_description: Optional[str] = None
+    product_service_offering: Optional[str] = None
+    risk_category: Optional[str] = None
+    risk_event: Optional[str] = None
+    root_cause: Optional[str] = None
+    risk_impact: Optional[str] = None
+    likelihood_level: Optional[str] = None
+    likelihood_justification: Optional[str] = None
+    impact_level: Optional[str] = None
+    impact_justification: Optional[str] = None
+    risk_rating: Optional[str] = None
+    key_mitigation_plan: Optional[str] = None
+    residual_risk_rating: Optional[str] = None
+    control_owner: Optional[str] = None
+
+class BCCMBulkRegisterRequest(BaseModel):
+    risks: List[BCCMIndividualRegisterRequest] = Field(
+        ..., min_length=1, max_length=500
+    )
