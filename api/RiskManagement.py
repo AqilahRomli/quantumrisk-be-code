@@ -29,7 +29,7 @@ from services.managementReport import get_top10_Keywords
 from instruction import create_question_instruction
 
 from helper.tokenManagement import decode_access_token
-from helper.permissions import require_permission
+from helper.permissions import require_permission, can_view_risk, check_risk_view
 
 # Bearer token authentication
 bearer = HTTPBearer()
@@ -96,6 +96,8 @@ async def query_item(item: Item, auth: HTTPAuthorizationCredentials = Security(b
 @router.post("/getPMData/")
 async def query_item(item: getDataItem, auth: HTTPAuthorizationCredentials = Security(bearer), access: dict = Depends(require_permission("query-page"))):
     try:
+        check_risk_view(access, "PM")
+
         # Extract and verify the JWT token from the Authorization header
         token = auth.credentials
         decoded_data = decode_access_token(token)
@@ -151,6 +153,8 @@ async def query_item(item: getDataItem, auth: HTTPAuthorizationCredentials = Sec
 @router.post("/getSCData/")
 async def query_item(item: getDataItem, auth: HTTPAuthorizationCredentials = Security(bearer), access: dict = Depends(require_permission("query-page"))):
     try:
+        check_risk_view(access, "SC")
+
         # Extract and verify the JWT token from the Authorization header
         token = auth.credentials
         decoded_data = decode_access_token(token)
@@ -206,6 +210,8 @@ async def query_item(item: getDataItem, auth: HTTPAuthorizationCredentials = Sec
 @router.post("/getBCCMData/")
 async def query_bccm_item(item: getDataItem, auth: HTTPAuthorizationCredentials = Security(bearer), access: dict = Depends(require_permission("query-page"))):
     try:
+        check_risk_view(access, "BCCM")
+
         username = decode_access_token(auth.credentials)["sub"]
 
         if item.question == "":
@@ -506,8 +512,14 @@ async def suggest_query(details: Details, auth: HTTPAuthorizationCredentials = S
         question = await run_in_threadpool(create_question_instruction, details.projectName, details.vertical, details.projectDesc, details.product)
         # print(question)
 
-        pm_task = asyncio.create_task(query_pm_database(question))
-        sc_task = asyncio.create_task(query_sc_database(question))
+        # Risk types the user may not view are not searched (and not logged)
+        async def no_rows():
+            return json.dumps({"data": [], "keywords": []})
+
+        pm_task = asyncio.create_task(
+            query_pm_database(question) if can_view_risk(access, "PM") else no_rows())
+        sc_task = asyncio.create_task(
+            query_sc_database(question) if can_view_risk(access, "SC") else no_rows())
         addInfo_task = asyncio.create_task(additional_Info(question))
 
         pm_result, sc_result, add_info = await asyncio.gather(

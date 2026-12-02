@@ -137,6 +137,40 @@ def has_permission(access: dict, *names: str) -> bool:
     return access["is_admin"] or bool(access["permissions"] & set(names))
 
 
+# --------------------------------------------------------------------------
+# Viewing PM / SC / BCCM risks. Each type has its own permission, checked on
+# top of the page permission (query-page, history-page, ...) wherever those
+# risks are returned. Admin sees every type.
+# --------------------------------------------------------------------------
+
+RISK_VIEW_PERMISSIONS = {
+    "PM": "pm-risk.view",
+    "SC": "sc-risk.view",
+    "BCCM": "bccm-risk.view",
+}
+
+
+def can_view_risk(access: dict, risk_type: str) -> bool:
+    return has_permission(access, RISK_VIEW_PERMISSIONS[risk_type])
+
+
+# Refuse the request (403 PERMISSION_DENIED) unless the user may view risk_type
+def check_risk_view(access: dict, risk_type: str) -> None:
+    if not can_view_risk(access, risk_type):
+        print(f"[permissions] refused '{access.get('sub')}': needs "
+              f"'{RISK_VIEW_PERMISSIONS[risk_type]}', role '{access.get('role')}'")
+        raise PermissionDenied()
+
+
+# Empty the risk lists the user may not view in a response dict.
+# keys: risk type -> key in the dict, e.g. {"PM": "pm_data", "SC": "sc_data"}
+def hide_unviewable_risks(access: dict, data: dict, keys: dict) -> dict:
+    for risk_type, key in keys.items():
+        if key in data and not can_view_risk(access, risk_type):
+            data[key] = []
+    return data
+
+
 # Route dependency: the caller must have at least ONE of the given permissions.
 # allow_developer: users with Developer access are also let through.
 # Returns the decoded token plus "role", "is_admin", "is_developer" and "permissions".

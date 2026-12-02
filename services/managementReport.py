@@ -16,6 +16,7 @@ from cryptography.fernet import InvalidToken
 # ==============================
 from core.db import get_async_db
 from core.security import encrypt, decrypt
+from helper.permissions import PermissionDenied, has_permission
 
 
 #------------ Report groups ------------------
@@ -25,14 +26,64 @@ from core.security import encrypt, decrypt
 # place the reports list role names: to move a role to another department, or
 # add a department, change it here (the dashboard shows whatever is listed).
 # Users with Developer access are never counted.
+# "activity_roles" (optional): the roles counted in the activity reports, when
+# not every role of the group is (default: all of "roles").
 REPORT_GROUPS = [
     {"key": "PM", "label": "PM Users", "roles": ["PM-User", "PM-Admin"]},
     {"key": "SC", "label": "SC Users", "roles": ["SC-User", "SC-Admin"]},
     {"key": "RAC", "label": "RAC Users", "roles": ["RAC-User"]},
+    # BCCM-Admin manages the group; only the AM users' searches count as activity
+    {"key": "BCCM", "label": "BCCM Users", "roles": ["AM-User", "BCCM-Admin"], "activity_roles": ["AM-User"]},
 ]
 
 # Departments whose users run searches (the user activity reports)
-ACTIVITY_GROUPS = ["PM", "SC"]
+ACTIVITY_GROUPS = ["PM", "SC", "BCCM"]
+
+# Whose user data a viewer sees on the dashboard (user counts, user lists,
+# logins and activity). user-reporting.view-all: every user, including roles in
+# no group (Admin has it). Otherwise the groups of the scope permissions held;
+# no scope permission = no user data.
+VIEW_ALL_USERS = "user-reporting.view-all"
+SCOPE_PERMISSIONS = {
+    "user-reporting.view-pmsc": ["PM", "SC"],
+    "user-reporting.view-bccm": ["BCCM"],
+}
+
+
+# The group keys a viewer may see, or None for every user
+def report_scope(access):
+    if has_permission(access, VIEW_ALL_USERS):
+        return None
+    keys = []
+    for permission, groups in SCOPE_PERMISSIONS.items():
+        if has_permission(access, permission):
+            keys += [key for key in groups if key not in keys]
+    return keys
+
+
+# Groups in the viewer's scope (all of them for None), in REPORT_GROUPS order
+def scope_groups(scope):
+    return [group for group in REPORT_GROUPS if scope is None or group["key"] in scope]
+
+
+# Activity-report groups in the viewer's scope
+def activity_groups(scope):
+    return [group for group in scope_groups(scope) if group["key"] in ACTIVITY_GROUPS]
+
+
+# Roles counted in the activity reports for the given groups
+def activity_roles(*keys):
+    return [role for group in REPORT_GROUPS if group["key"] in keys
+            for role in group.get("activity_roles", group["roles"])]
+
+
+# Roles whose users a viewer may see (None = every user)
+def scope_roles(scope):
+    return None if scope is None else group_roles(*scope)
+
+
+def public_groups(groups):
+    return [{"key": group["key"], "label": group["label"]} for group in groups]
 
 
 # Roles of the given groups
@@ -45,26 +96,45 @@ def grouped_roles():
     return group_roles(*[group["key"] for group in REPORT_GROUPS])
 
 
-# SQL condition for a report filter on a role column, starting at parameter $n.
-#   "all"      -> every role in `default_keys` groups (or every user if None)
-#   "other"    -> roles in no group
-#   group key  -> that group's roles ("PM", "SC", "RAC")
+# SQL condition for a report filter on a role column, starting at parameter $n,
+# limited to the viewer's scope (see report_scope). activity=True uses the
+# activity-report groups and roles.
+#   "all"      -> every role the viewer may see (every user for view-all user lists)
+#   "other"    -> roles in no group (view-all only)
+#   group key  -> that group's roles ("PM", "SC", "RAC", "BCCM")
 #   role name  -> only that role
-# Returns (sql, params).
-def role_filter(value, column, n, default_keys=None):
+# Returns (sql, params). Raises PermissionDenied for a value outside the scope.
+def report_filter(value, column, n, scope, activity=False):
+    keys = [group["key"] for group in (activity_groups(scope) if activity else scope_groups(scope))]
+    roles_of = activity_roles if activity else group_roles
     if value == "all":
-        if default_keys is None:
+        if scope is None and not activity:
             return "TRUE", []
-        return f"{column} = ANY(${n}::text[])", [group_roles(*default_keys)]
+        return f"{column} = ANY(${n}::text[])", [roles_of(*keys)]
     if value == "other":
+        if scope is not None:
+            raise PermissionDenied()
         return f"({column} IS NULL OR NOT ({column} = ANY(${n}::text[])))", [grouped_roles()]
     if any(group["key"] == value for group in REPORT_GROUPS):
-        return f"{column} = ANY(${n}::text[])", [group_roles(value)]
+        if value not in keys:
+            raise PermissionDenied()
+        return f"{column} = ANY(${n}::text[])", [roles_of(value)]
+    if scope is not None and value not in roles_of(*keys):
+        raise PermissionDenied()
     return f"{column} = ${n}", [value]
 
 
-#Number of user per department
-async def count_registered_user():
+# Report group of a role in the activity reports (None if in no activity group)
+def activity_group_of(role):
+    for group in REPORT_GROUPS:
+        if group["key"] in ACTIVITY_GROUPS and role in group.get("activity_roles", group["roles"]):
+            return group["key"]
+    return None
+
+
+#Number of user per department (the groups in the viewer's scope)
+async def count_registered_user(scope=None):
+    roles = scope_roles(scope)
     try:
         async with get_async_db("r") as conn:
             role_rows = await conn.fetch(
@@ -86,30 +156,42 @@ async def count_registered_user():
                             ON ult.username = rut.username
                         WHERE rut.access <> 'Developer'
                         AND rut.is_active
+                        AND ($1::text[] IS NULL OR rut.user_role = ANY($1::text[]))
                     ) AS user_login,
                     (SELECT COUNT(DISTINCT name) FROM pm_members) AS pm_members_count,
                     (SELECT COUNT(DISTINCT name) FROM sc_members) AS sc_members_count
-                """
+                """,
+                roles
             )
 
             per_role = {r["user_role"]: r["users"] for r in role_rows}
+            in_scope = scope_groups(scope)
             groups = [
                 {
                     "key": group["key"],
                     "label": group["label"],
                     "count": sum(per_role.get(role, 0) for role in group["roles"]),
                 }
-                for group in REPORT_GROUPS
+                for group in in_scope
             ]
-            total = sum(per_role.values())
             counts = {group["key"]: group["count"] for group in groups}
+            # every user for view-all, otherwise the users of the viewer's groups
+            total = sum(per_role.values()) if scope is None else sum(counts.values())
+            # A viewer who sees one group only (e.g. BCCM) gets that group by role,
+            # so the summary is not a single slice; each key is a role name, which
+            # the user list (/getUserperDepartment/) accepts within the scope.
+            if scope is not None and len(in_scope) == 1:
+                groups = [
+                    {"key": role, "label": role, "count": per_role.get(role, 0)}
+                    for role in in_scope[0]["roles"]
+                ]
 
             return {
                 "total": total,
                 # one entry per department, in REPORT_GROUPS order
                 "groups": groups,
-                # users whose role is in no department (e.g. Admin)
-                "other": total - sum(counts.values()),
+                # users whose role is in no department (e.g. Admin); view-all only
+                "other": total - sum(counts.values()) if scope is None else None,
                 # kept for the "registered vs not registered" chart
                 "pm_user": counts.get("PM", 0),
                 "sc_user": counts.get("SC", 0),
@@ -123,7 +205,8 @@ async def count_registered_user():
     
 
 #Get Total Risk PM Risk + SC Risk, Issues and Lesson Learnt
-async def get_Risk_LL_Issues():
+# viewable: risk types the viewer may see ("PM", "SC", "BCCM"); the total counts only those
+async def get_Risk_LL_Issues(viewable=("PM", "SC", "BCCM")):
     try:
         async with get_async_db("r") as conn:
             row = await conn.fetchrow(
@@ -146,8 +229,9 @@ async def get_Risk_LL_Issues():
                 (SELECT COUNT(DISTINCT issue_id) FROM pm_issues) AS total_issues;
                 """
             )
+            totals = {"PM": row["pm_risk"], "SC": row["sc_risk"], "BCCM": row["bccm_risk"]}
             return {
-                "total_risk": row["total_risk"],
+                "total_risk": sum(count for key, count in totals.items() if key in viewable),
                 "total_pm_risk": row["pm_risk"],
                 "total_sc_risk": row["sc_risk"],
                 "total_bccm_risk": row["bccm_risk"],
@@ -158,71 +242,80 @@ async def get_Risk_LL_Issues():
         return {"success": False, "message": str(e)}
 
 
-#Get Year to Date (YTD) of User Activity
-async def get_ytd_User_Activity():
+#Get Year to Date (YTD) of User Activity: active users per activity group in scope
+async def get_ytd_User_Activity(scope=None):
+    groups = activity_groups(scope)
     try:
         async with get_async_db("r") as conn:
-            row = await conn.fetchrow(
+            rows = await conn.fetch(
                 """
-                SELECT
-                    COUNT(DISTINCT CASE
-                        WHEN rut.user_role = ANY($1::text[]) THEN hat.username
-                    END) AS pm_question_id,
-                    COUNT(DISTINCT CASE
-                        WHEN rut.user_role = ANY($2::text[]) THEN hat.username
-                    END) AS sc_question_id
+                SELECT rut.user_role, COUNT(DISTINCT hat.username) AS users
                 FROM history_addinfo_table hat
                 JOIN risk_user_table rut
                     ON hat.username = rut.username
                 WHERE rut.access <> 'Developer'
+                AND rut.user_role = ANY($1::text[])
+                GROUP BY rut.user_role
                 """,
-                group_roles("PM"), group_roles("SC")
+                activity_roles(*[group["key"] for group in groups])
             )
+            per_role = {row["user_role"]: row["users"] for row in rows}
+            counts = [
+                {**group, "count": sum(per_role.get(role, 0) for role in activity_roles(group["key"]))}
+                for group in public_groups(groups)
+            ]
+            by_key = {group["key"]: group["count"] for group in counts}
             return {
-                "pm_activity": row["pm_question_id"],
-                "sc_activity": row["sc_question_id"],
+                "groups": counts,
+                "pm_activity": by_key.get("PM", 0),
+                "sc_activity": by_key.get("SC", 0),
             }
     except Exception as e:
         return {"success": False, "message": str(e)}
 
 
-#Get User Activity Monthly
-async def get_User_Activity_monthly():
+#Get User Activity Monthly: active users per month for each activity group in scope
+async def get_User_Activity_monthly(scope=None):
+    groups = activity_groups(scope)
     try:
         async with get_async_db("r") as conn:
             rows = await conn.fetch(
                 """
                 SELECT
                     DATE_TRUNC('month', hat.timestamp) AS month_value,
-                    COUNT(DISTINCT CASE
-                        WHEN rut.user_role = ANY($1::text[]) THEN hat.username
-                    END) AS pm_question_id,
-                    COUNT(DISTINCT CASE
-                        WHEN rut.user_role = ANY($2::text[]) THEN hat.username
-                    END) AS sc_question_id
+                    rut.user_role,
+                    COUNT(DISTINCT hat.username) AS users
                 FROM history_addinfo_table hat
                 JOIN risk_user_table rut
                     ON hat.username = rut.username
-                WHERE rut.user_role = ANY($3::text[])
+                WHERE rut.user_role = ANY($1::text[])
                 AND rut.access <> 'Developer'
-                GROUP BY month_value
+                GROUP BY month_value, rut.user_role
                 ORDER BY month_value
                 """,
-                group_roles("PM"), group_roles("SC"), group_roles(*ACTIVITY_GROUPS)
+                activity_roles(*[group["key"] for group in groups])
             )
 
-            result = []
-
+            months = {}
             for row in rows:
                 dt: datetime = row["month_value"]   # this is a datetime object
+                counts = months.setdefault(dt.strftime("%Y-%m"), {group["key"]: 0 for group in groups})
+                key = activity_group_of(row["user_role"])
+                if key in counts:
+                    counts[key] += row["users"]
 
-                result.append({
-                    "month": dt.strftime("%Y-%m"),
-                    "pm_activity": row["pm_question_id"],
-                    "sc_activity": row["sc_question_id"],
-                })
+            result = [
+                {
+                    "month": month,
+                    "counts": counts,
+                    "pm_activity": counts.get("PM", 0),
+                    "sc_activity": counts.get("SC", 0),
+                }
+                for month, counts in months.items()
+            ]
 
-            return {"success": True, "data": result}
+            # series: one line per group, in this order
+            return {"success": True, "data": result, "series": public_groups(groups)}
 
     except Exception as e:
         return {"success": False, "message": str(e)}
@@ -298,10 +391,10 @@ async def get_top10_Keywords():
 #get User per department
 # user_role: "all" (every user, as counted on the dashboard), "other",
 # a group key from REPORT_GROUPS, or a role name
-async def get_user_per_department(user_role: str):
+async def get_user_per_department(user_role: str, scope=None):
+    condition, params = report_filter(user_role, "user_role", 1, scope)
     try:
         async with get_async_db("r") as conn:
-            condition, params = role_filter(user_role, "user_role", 1)
             rows = await conn.fetch(
                 f"""
                 SELECT id, username, user_role, name, email, staff_id, division
@@ -333,11 +426,11 @@ async def get_user_per_department(user_role: str):
 
 
 #get activity per user per month
-# user_role: "all" (the ACTIVITY_GROUPS departments), a group key, or a role name
-async def get_activity_per_user(user_role: str):
+# user_role: "all" (the activity groups in scope), a group key, or a role name
+async def get_activity_per_user(user_role: str, scope=None):
+    condition, params = report_filter(user_role, "rut.user_role", 1, scope, activity=True)
     try:
         async with get_async_db("r") as conn:
-            condition, params = role_filter(user_role, "rut.user_role", 1, ACTIVITY_GROUPS)
             rows = await conn.fetch(
                 f"""
                 SELECT
@@ -385,16 +478,16 @@ async def get_activity_per_user(user_role: str):
 #get activity per user per month
 async def get_activity_per_month_detail(
     user_role: str,
-    month: str  # format: YYYY-MM (e.g. "2025-10")
+    month: str,  # format: YYYY-MM (e.g. "2025-10")
+    scope=None,
 ):
+    condition, role_params = report_filter(user_role, "rut.user_role", 3, scope, activity=True)
     try:
         # Parse month
         start_date = datetime.strptime(month, "%Y-%m")
         end_date = start_date + relativedelta(months=1)
 
         async with get_async_db("r") as conn:
-            condition, role_params = role_filter(user_role, "rut.user_role", 3, ACTIVITY_GROUPS)
-
             base_query = f"""
                 SELECT
                     DATE_TRUNC('month', hat.timestamp) AS month_value,
@@ -440,12 +533,15 @@ async def get_activity_per_month_detail(
                     except InvalidToken:
                         pass
 
+                row["group"] = activity_group_of(row["user_role"])
                 result.append(row)
 
             return {
                 "success": True,
                 "data": result,
-                "month": month
+                "month": month,
+                # the activity groups in scope, to show one list per group
+                "groups": public_groups(activity_groups(scope)),
             }
 
     except Exception as e:
@@ -562,7 +658,10 @@ async def list_risk():
                 SELECT 
                     srt.customer,
                     srt.project_name,
+                    srt.vertical,
                     srt.sfdc_id,
+                    srt.project_description,
+                    srt.product_service_offering,
                     srt.risk_category,
                     srt.risk_event,
                     srt.root_cause,
@@ -674,76 +773,6 @@ async def generate_pm_risk_id(conn, reserved_ids=None):
         if not existing_id and risk_id not in reserved_ids:
             return risk_id
 
-# Register Individual PM Risk
-async def register_individual_pm_risk(data):
-    try:
-        async with get_async_db("rw") as conn:
-            async with conn.transaction():
-
-                # Generate unique PM Risk ID
-                risk_id = await generate_pm_risk_id(conn)
-
-                await conn.execute(
-                    """
-                    INSERT INTO public.pm_risk_table (
-                        risk_id,
-                        customer_name,
-                        project_name,
-                        opportunity_id,
-                        project_vertical,
-                        project_type,
-                        risk_category,
-                        specific_risk,
-                        risk_event,
-                        risk_root_cause,
-                        risk_impact,
-                        likelihood_level,
-                        likelihood_justification,
-                        impact_level,
-                        impact_justification,
-                        risk_rating,
-                        risk_mitigation_plan,
-                        risk_mitigation_control_owner_group
-                    )
-                    VALUES (
-                        $1, $2, $3, $4, $5,
-                        $6, $7, $8, $9, $10,
-                        $11, $12, $13, $14, $15,
-                        $16, $17, $18
-                    )
-                    """,
-                    risk_id,
-                    data.customer_name,
-                    data.project_name,
-                    data.opportunity_id,
-                    data.project_vertical,
-                    data.project_type,
-                    data.risk_category,
-                    data.specific_risk,
-                    data.risk_event,
-                    data.risk_root_cause,
-                    data.risk_impact,
-                    data.likelihood_level,
-                    data.likelihood_justification,
-                    data.impact_level,
-                    data.impact_justification,
-                    data.risk_rating,
-                    data.risk_mitigation_plan,
-                    data.risk_mitigation_control_owner_group
-                )
-
-        return {
-            "success": True,
-            "risk_id": risk_id,
-            "message": "PM risk registered successfully."
-        }
-
-    except Exception as e:
-        return {
-            "success": False,
-            "message": str(e)
-        }
-
 # Register Multiple PM Risks
 async def register_bulk_pm_risks(risks):
 
@@ -853,70 +882,6 @@ async def generate_sc_risk_id(conn, reserved_ids=None):
         if not existing_id and risk_id not in reserved_ids:
             return risk_id
 
-# Register Individual SC Risk
-async def register_individual_sc_risk(data):
-    try:
-        async with get_async_db("rw") as conn:
-            async with conn.transaction():
-
-                risk_id = await generate_sc_risk_id(conn)
-
-                await conn.execute(
-                    """
-                    INSERT INTO public.sc_risk_table (
-                        risk_id,
-                        customer,
-                        project_name,
-                        sfdc_id,
-                        risk_category,
-                        risk_event,
-                        root_cause,
-                        risk_impact,
-                        likelihood,
-                        likelihood_justification,
-                        impact,
-                        impact_justification,
-                        risk_rating,
-                        key_mitigation,
-                        residual_risk_rating,
-                        control_owner
-                    )
-                    VALUES (
-                        $1, $2, $3, $4, $5,
-                        $6, $7, $8, $9, $10,
-                        $11, $12, $13, $14, $15, $16
-                    )
-                    """,
-                    risk_id,
-                    data.customer,
-                    data.project_name,
-                    data.sfdc_id,
-                    data.risk_category,
-                    data.risk_event,
-                    data.root_cause,
-                    data.risk_impact,
-                    data.likelihood,
-                    data.likelihood_justification,
-                    data.impact,
-                    data.impact_justification,
-                    data.risk_rating,
-                    data.key_mitigation,
-                    data.residual_risk_rating,
-                    data.control_owner
-                )
-
-        return {
-            "success": True,
-            "risk_id": risk_id,
-            "message": "SC risk registered successfully."
-        }
-
-    except Exception as e:
-        return {
-            "success": False,
-            "message": str(e)
-        }
-
 # Register Multiple SC Risks
 async def register_bulk_sc_risks(risks):
     query = """
@@ -924,6 +889,9 @@ async def register_bulk_sc_risks(risks):
             risk_id,
             customer,
             project_name,
+            vertical,
+            project_description,
+            product_service_offering,
             sfdc_id,
             risk_category,
             risk_event,
@@ -941,7 +909,8 @@ async def register_bulk_sc_risks(risks):
         VALUES (
             $1, $2, $3, $4, $5,
             $6, $7, $8, $9, $10,
-            $11, $12, $13, $14, $15, $16
+            $11, $12, $13, $14, $15,
+            $16, $17, $18, $19
         )
     """
 
@@ -962,6 +931,9 @@ async def register_bulk_sc_risks(risks):
                         risk_id,
                         risk.customer,
                         risk.project_name,
+                        risk.project_vertical,
+                        risk.project_description,
+                        risk.product_service_offering,
                         risk.sfdc_id,
                         risk.risk_category,
                         risk.risk_event,
@@ -991,112 +963,11 @@ async def register_bulk_sc_risks(risks):
             "message": str(e)
         }
 
-# Register Individual BCCM Risk
-async def register_individual_bccm_risk(data):
-    try:
-        async with get_async_db("rw") as conn:
-            async with conn.transaction():
-
-                risk_id = await generate_bccm_risk_id(conn)
-
-                await conn.execute(
-                    """
-                    INSERT INTO public.bccm_risk_table (
-                        risk_id,
-                        customer_name,
-                        project_name,
-                        vertical,
-                        sfdc_id,
-                        project_description,
-                        product_service_offering,
-                        paper_type,
-                        risk_category,
-                        risk_event,
-                        root_cause,
-                        risk_impact,
-                        likelihood_level,
-                        likelihood_justification,
-                        impact_level,
-                        impact_justification,
-                        risk_rating,
-                        key_mitigation_plan,
-                        residual_risk_rating,
-                        control_owner
-                    )
-                    VALUES (
-                        $1, $2, $3, $4, $5,
-                        $6, $7, $8, $9, $10,
-                        $11, $12, $13, $14, $15,
-                        $16, $17, $18, $19, $20
-                    )
-                    """,
-                    risk_id,
-                    data.customer_name,
-                    data.project_name,
-                    data.project_vertical,
-                    data.sfdc_id,
-                    data.project_description,
-                    data.product_service_offering,
-                    data.paper_type,
-                    data.risk_category,
-                    data.risk_event,
-                    data.root_cause,
-                    data.risk_impact,
-                    data.likelihood_level,
-                    data.likelihood_justification,
-                    data.impact_level,
-                    data.impact_justification,
-                    data.risk_rating,
-                    data.key_mitigation_plan,
-                    data.residual_risk_rating,
-                    data.control_owner
-                )
-
-        return {
-            "success": True,
-            "risk_id": risk_id,
-            "message": "BCCM risk registered successfully."
-        }
-
-    except Exception as e:
-        return {
-            "success": False,
-            "message": str(e)
-        }
-
-# Generate Unique BCCM Risk ID
-async def generate_bccm_risk_id(conn):
-    date_str = datetime.now().strftime("%y%m%d")
-
-    while True:
-        random_code = ''.join(
-            random.choices(string.ascii_uppercase + string.digits, k=4)
-        )
-
-        risk_id = f"QR-BCCM{random_code}-{date_str}"
-
-        existing_id = await conn.fetchval(
-            """
-            SELECT EXISTS (
-                SELECT 1
-                FROM public.bccm_risk_table
-                WHERE risk_id = $1
-            )
-            """,
-            risk_id
-        )
-
-        if not existing_id:
-            return risk_id
-
-
 # Register Multiple BCCM Risks
-
-# Register Multiple BCCM Risks
+# risk_id is left out: the trg_generate_bccm_risk_id trigger creates it.
 async def register_bulk_bccm_risks(risks):
     query = """
         INSERT INTO public.bccm_risk_table (
-            risk_id,
             customer_name,
             project_name,
             vertical,
@@ -1121,7 +992,7 @@ async def register_bulk_bccm_risks(risks):
             $1, $2, $3, $4, $5,
             $6, $7, $8, $9, $10,
             $11, $12, $13, $14, $15,
-            $16, $17, $18, $19, $20
+            $16, $17, $18, $19
         )
     """
 
@@ -1132,10 +1003,7 @@ async def register_bulk_bccm_risks(risks):
                 records = []
 
                 for risk in risks:
-                    risk_id = await generate_bccm_risk_id(conn)
-
                     records.append((
-                        risk_id,
                         risk.customer_name,
                         risk.project_name,
                         risk.project_vertical,
@@ -1172,7 +1040,7 @@ async def register_bulk_bccm_risks(risks):
         }
 
 #get User Login Track
-async def get_user_login_track():
+async def get_user_login_track(scope=None):
     try:
         async with get_async_db("r") as conn:
             rows = await conn.fetch(
@@ -1188,8 +1056,10 @@ async def get_user_login_track():
             LEFT JOIN risk_user_table rut
                 ON ult.username = rut.username
             WHERE rut."access" <> 'Developer'
+            AND ($1::text[] IS NULL OR rut.user_role = ANY($1::text[]))
             ORDER BY ult.login_time ASC;
             """,
+            scope_roles(scope)
             )
 
             result = []  # final list of dicts
@@ -1277,7 +1147,10 @@ async def list_Issues():
 
 
 #get list Non Register and Registered Member
-async def get_registered_non_registered(department: str, type: str):
+# department: "PM" or "SC" (the departments with a member list), in the viewer's scope
+async def get_registered_non_registered(department: str, type: str, scope=None):
+    if department not in ("PM", "SC") or (scope is not None and department not in scope):
+        raise PermissionDenied()
     try:
         async with get_async_db("r") as conn:
             # 1. Resolve table + role filter dynamically

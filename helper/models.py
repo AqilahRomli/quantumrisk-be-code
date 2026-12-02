@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Literal, Optional
 from datetime import datetime
 
@@ -234,6 +234,9 @@ class PMBulkRegisterRequest(BaseModel):
 class SCIndividualRegisterRequest(BaseModel):
     customer: Optional[str] = None
     project_name: Optional[str] = None
+    project_vertical: Optional[str] = None   # stored in sc_risk_table.vertical
+    project_description: Optional[str] = None
+    product_service_offering: Optional[str] = None
     sfdc_id: Optional[str] = None
     risk_category: Optional[str] = None
     risk_event: Optional[str] = None
@@ -273,6 +276,16 @@ class BCCMIndividualRegisterRequest(BaseModel):
     key_mitigation_plan: Optional[str] = None
     residual_risk_rating: Optional[str] = None
     control_owner: Optional[str] = None
+
+    # The database stores the paper type as a code ('MC_BOD', 'BOC'); the screen
+    # and the Excel template show the label ('MC BOD'). Accept either.
+    @field_validator("paper_type")
+    @classmethod
+    def paper_type_code(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        value = value.strip().upper()
+        return "MC_BOD" if value == "MC BOD" else value
 
 class BCCMBulkRegisterRequest(BaseModel):
     risks: List[BCCMIndividualRegisterRequest] = Field(

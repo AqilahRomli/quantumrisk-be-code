@@ -12,7 +12,10 @@ from services.Historypage import save_download_history, get_grouped_download_his
 
 from helper.models import BulkDeleteRequest, DownloadRecord, BulkDeleteDownloadRequest
 from helper.tokenManagement import decode_access_token
-from helper.permissions import require_permission, require_login
+from helper.permissions import require_permission, require_login, hide_unviewable_risks
+
+# Risk type -> key of its rows in a history / download response
+RISK_KEYS = {"PM": "pm_data", "SC": "sc_data", "BCCM": "bccm_data"}
 
 
 # Bearer token authentication
@@ -122,6 +125,7 @@ async def Get_History_Detail(question_id: str, auth: HTTPAuthorizationCredential
         result = get_history_data(question_id, username)
 
         if result:
+            hide_unviewable_risks(access, result, RISK_KEYS)
             return {
                 "success": True,
                 "pm_data": result["pm_data"],
@@ -201,6 +205,9 @@ async def GetDownloadHistoryDetails(download_id: str, auth: HTTPAuthorizationCre
                 status_code=404,
                 detail="Download record not found or does not belong to user"
             )
+
+        # Checked when opened, so a permission taken away also hides old downloads
+        hide_unviewable_risks(access, result, RISK_KEYS)
 
         return {
             "success": True,

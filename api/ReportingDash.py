@@ -10,23 +10,18 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from services.managementReport import count_registered_user, get_Risk_LL_Issues, get_ytd_User_Activity, get_User_Activity_monthly, get_proposal_created_monthly, get_top10_Keywords, get_user_per_department, get_activity_per_user, get_activity_per_month_detail, get_proposal_list_per_status, get_proposal_per_month, list_risk, get_user_login_track, list_lesson_learn, list_Issues, get_registered_non_registered
 
 from helper.tokenManagement import decode_access_token
-from helper.permissions import require_permission
+from helper.permissions import require_permission, can_view_risk
+from services.managementReport import report_scope
 
 from helper.models import (
-    PMIndividualRegisterRequest,
     PMBulkRegisterRequest,
-    SCIndividualRegisterRequest,
     SCBulkRegisterRequest,
-    BCCMIndividualRegisterRequest,
     BCCMBulkRegisterRequest
 )
 
 from services.managementReport import (
-    register_individual_pm_risk,
     register_bulk_pm_risks,
-    register_individual_sc_risk,
     register_bulk_sc_risks,
-    register_individual_bccm_risk,
     register_bulk_bccm_risks
 )
 
@@ -45,7 +40,7 @@ async def get_number_user(
         token = auth.credentials
         decoded_data = decode_access_token(token)
 
-        result = await count_registered_user()
+        result = await count_registered_user(report_scope(access))
 
         # If result is a dictionary and has a 'success' key,x treat it as error
         if isinstance(result, dict) and not result.get("success", True):
@@ -69,7 +64,7 @@ async def get_number_registered_risk_issues_ll(
         token = auth.credentials
         decoded_data = decode_access_token(token)
 
-        result = await get_Risk_LL_Issues()
+        result = await get_Risk_LL_Issues([t for t in ("PM", "SC", "BCCM") if can_view_risk(access, t)])
 
         # If result is a dictionary and has a 'success' key,x treat it as error
         if isinstance(result, dict) and not result.get("success", True):
@@ -93,7 +88,7 @@ async def get_yeartodate_user_activity(
         token = auth.credentials
         decoded_data = decode_access_token(token)
 
-        result = await get_ytd_User_Activity()
+        result = await get_ytd_User_Activity(report_scope(access))
 
         # If result is a dictionary and has a 'success' key,x treat it as error
         if isinstance(result, dict) and not result.get("success", True):
@@ -117,7 +112,7 @@ async def get_monthly_user_activity(
         token = auth.credentials
         decoded_data = decode_access_token(token)
 
-        result = await get_User_Activity_monthly()
+        result = await get_User_Activity_monthly(report_scope(access))
 
         # If result is a dictionary and has a 'success' key,x treat it as error
         if isinstance(result, dict) and not result.get("success", True):
@@ -189,7 +184,7 @@ async def Get_User_department(user_role:str, auth: HTTPAuthorizationCredentials 
 
         # Now you have access to the decoded user data, like their username
 
-        result = await get_user_per_department(user_role)
+        result = await get_user_per_department(user_role, report_scope(access))
 
         return {
                 "success": True,
@@ -211,7 +206,7 @@ async def Get_Activity_per_User(user_role:str, auth: HTTPAuthorizationCredential
 
         # Now you have access to the decoded user data, like their username
 
-        result = await get_activity_per_user(user_role)
+        result = await get_activity_per_user(user_role, report_scope(access))
 
         return {
                 "success": True,
@@ -233,7 +228,7 @@ async def Get_Activity_per_Month(user_role:str, month:str, auth: HTTPAuthorizati
 
         # Now you have access to the decoded user data, like their username
 
-        result = await get_activity_per_month_detail(user_role, month)
+        result = await get_activity_per_month_detail(user_role, month, report_scope(access))
         return {
                 "success": True,
                 "data": result
@@ -304,7 +299,13 @@ async def get_all_risk_list(
         if isinstance(result, dict) and not result.get("success", True):
             raise HTTPException(status_code=500, detail=result.get("message", "Unknown error"))
 
-        # Otherwise, return result (even if empty list)
+        # Only the risk types the user may view
+        for risk_type in ("PM", "SC", "BCCM"):
+            if not can_view_risk(access, risk_type):
+                key = risk_type.lower()
+                result[f"data_{key}risk"] = []
+                result[f"total_{key}risk"] = 0
+
         return result
 
     except HTTPException as e:
@@ -312,32 +313,6 @@ async def get_all_risk_list(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-# Register Individual PM Risk
-@router.post("/register-individual-pm-risk/")
-async def register_pm_risk(
-    data: PMIndividualRegisterRequest,
-    auth: HTTPAuthorizationCredentials = Security(bearer),
-    access: dict = Depends(require_permission("pmsc-risk.add"))
-):
-    try:
-        token = auth.credentials
-        decoded_data = decode_access_token(token)
-
-        result = await register_individual_pm_risk(data)
-
-        if not result.get("success"):
-            raise HTTPException(
-                status_code=500,
-                detail=result.get("message", "Failed to register PM risk.")
-            )
-
-        return result
-
-    except HTTPException as e:
-        raise e
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e)) 
-     
 # Register Bulk PM Risks
 @router.post("/register-bulk-pm-risks/")
 async def register_bulk_pm_risks_endpoint(
@@ -351,33 +326,6 @@ async def register_bulk_pm_risks_endpoint(
         raise HTTPException(status_code=400, detail=result["message"])
 
     return result
-
-# Register Individual SC Risk
-@router.post("/register-individual-sc-risk/")
-async def register_sc_risk(
-    data: SCIndividualRegisterRequest,
-    auth: HTTPAuthorizationCredentials = Security(bearer),
-    access: dict = Depends(require_permission("pmsc-risk.add"))
-):
-    try:
-        token = auth.credentials
-        decoded_data = decode_access_token(token)
-
-        result = await register_individual_sc_risk(data)
-
-        if not result.get("success"):
-            raise HTTPException(
-                status_code=500,
-                detail=result.get("message", "Failed to register SC risk.")
-            )
-
-        return result
-
-    except HTTPException as e:
-        raise e
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))  
-
 
 # Register Bulk SC Risks
 @router.post("/register-bulk-sc-risks/")
@@ -405,32 +353,6 @@ async def register_bulk_sc_risks_endpoint(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-
-# Register Individual BCCM Risk
-@router.post("/register-individual-bccm-risk/")
-async def register_bccm_risk(
-    data: BCCMIndividualRegisterRequest,
-    auth: HTTPAuthorizationCredentials = Security(bearer),
-    access: dict = Depends(require_permission("bccm-risk.add"))
-):
-    try:
-        token = auth.credentials
-        decoded_data = decode_access_token(token)
-
-        result = await register_individual_bccm_risk(data)
-
-        if not result.get("success"):
-            raise HTTPException(
-                status_code=500,
-                detail=result.get("message", "Failed to register BCCM risk.")
-            )
-
-        return result
-
-    except HTTPException as e:
-        raise e
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 # Register Bulk BCCM Risks
 @router.post("/register-bulk-bccm-risks/")
@@ -468,7 +390,7 @@ async def Get_User_login_track(auth: HTTPAuthorizationCredentials = Security(bea
 
         # Now you have access to the decoded user data, like their username
 
-        result = await get_user_login_track()
+        result = await get_user_login_track(report_scope(access))
 
         return {
                 "success": True,
@@ -537,7 +459,7 @@ async def Get_registered_non_registered(department:str, type:str, auth: HTTPAuth
         decoded_data = decode_access_token(token)
         # Now you have access to the decoded user data, like their username
         
-        result = await get_registered_non_registered(department, type)
+        result = await get_registered_non_registered(department, type, report_scope(access))
         return {
                 "success": True,
                 "data": result
